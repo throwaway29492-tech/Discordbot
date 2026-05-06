@@ -1,0 +1,54 @@
+{
+    "1461391552264798233": {
+        "username": "turmoilterry",
+        "discriminator": "0",
+        "role": "White Boi",
+        "caged": false,
+        "dominance": 0,
+        "submission": 0,
+        "nasty": 0,
+        "humiliation": 0,
+        "times_used": 0,
+        "creampies_cleaned": 0,
+        "partner": 1476681467202502760,
+        "bull": null,
+        "owners": [],
+        "owned": [
+            "1367965997541359707"
+        ]
+    },
+    "1367965997541359707": {
+        "username": "asrield22",
+        "discriminator": "0",
+        "role": "SnowBunny",
+        "caged": false,
+        "dominance": 0,
+        "submission": 0,
+        "nasty": 0,
+        "humiliation": 0,
+        "times_used": 0,
+        "creampies_cleaned": 0,
+        "partner": null,
+        "bull": null,
+        "owners": [
+            "1461391552264798233"
+        ],
+        "owned": []
+    },
+    "1476681467202502760": {
+        "username": "berryrazz321",
+        "discriminator": "0",
+        "role": "SnowBunny",
+        "caged": false,
+        "dominance": 0,
+        "submission": 0,
+        "nasty": 0,
+        "humiliation": 0,
+        "times_used": 0,
+        "creampies_cleaned": 0,
+        "partner": 1461391552264798233,
+        "bull": null,
+        "owners": [],
+        "owned": []
+    }
+}
