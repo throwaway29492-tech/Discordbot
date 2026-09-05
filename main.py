@@ -1,41 +1,86 @@
 import discord
 from discord.ext import commands
 from discord import app_commands
-import logging
+from pymongo import MongoClient
 from dotenv import load_dotenv
+import logging
+import random
 import os
-import json
 
 # -------------------- SETUP --------------------
 
 load_dotenv()
-DISCORD_TOKEN = os.getenv('DISCORD_TOKEN')
+
+DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+MONGO_URI = os.getenv("MONGO_URI")
 
 logging.basicConfig(level=logging.INFO)
-handler = logging.FileHandler(filename='discord_bot.log', encoding='utf-8', mode='w')
+
+handler = logging.FileHandler(
+    filename="discord_bot.log",
+    encoding="utf-8",
+    mode="w"
+)
 
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
 
-bot = commands.Bot(command_prefix='!', intents=intents)
+bot = commands.Bot(command_prefix="!", intents=intents)
 
-DATA_FILE = 'users.json'
+# -------------------- MONGODB --------------------
+
+client = MongoClient(MONGO_URI)
+
+db = client["discord_bot"]
+users_collection = db["users"]
+rp_collection = db["rp_gifs"]
+
+# -------------------- DATABASE HELPERS --------------------
+
+def get_user(user_id: int):
+    return users_collection.find_one({"_id": str(user_id)})
 
 
-# -------------------- DATA --------------------
+def create_user(user: discord.User):
+    users_collection.insert_one({
+        "_id": str(user.id),
+        "username": user.name,
+        "discriminator": user.discriminator,
+        "role": None,
+        "caged": False,
+        "dominance": 0,
+        "submission": 0,
+        "nasty": 0,
+        "humiliation": 0,
+        "times_used": 0,
+        "creampies_cleaned": 0,
+        "partner": None,
+        "bull": None,
+        "owners": [],
+        "owned": []
+    })
 
-def load_data():
-    if not os.path.exists(DATA_FILE):
-        return {}
-    with open(DATA_FILE, 'r') as f:
-        return json.load(f)
+
+def set_field(user_id: int, field: str, value):
+    users_collection.update_one(
+        {"_id": str(user_id)},
+        {"$set": {field: value}}
+    )
 
 
-def save_data(data):
-    with open(DATA_FILE, 'w') as f:
-        json.dump(data, f, indent=4)
+def add_to_list(user_id: int, field: str, value):
+    users_collection.update_one(
+        {"_id": str(user_id)},
+        {"$addToSet": {field: str(value)}}
+    )
 
+
+def remove_from_list(user_id: int, field: str, value):
+    users_collection.update_one(
+        {"_id": str(user_id)},
+        {"$pull": {field: str(value)}}
+    )
 
 # -------------------- READY --------------------
 
@@ -45,53 +90,45 @@ async def on_ready():
     print(f"Logged in as {bot.user}")
 
 
-# -------------------- SLASH COMMANDS --------------------
+# ---------------------INCREMENT FUNCTION---------------------
+
+def increment_stat(user_id: int, field: str, amount: int = 1):
+    users_collection.update_one(
+        {"_id": str(user_id)},
+        {"$inc": {field: amount}}
+    )
+
+# -------------------- COMMANDS --------------------
 
 @bot.tree.command(name="ping", description="Check bot")
 async def ping(interaction: discord.Interaction):
     await interaction.response.send_message("Pong!")
 
+# -------------------- REGISTER --------------------
 
 @bot.tree.command(name="register", description="Register yourself")
 async def register(interaction: discord.Interaction):
-    data = load_data()
-    user_id = str(interaction.user.id)
 
-    if user_id in data:
-        await interaction.response.send_message("Already registered!", ephemeral=True)
+    if get_user(interaction.user.id):
+        await interaction.response.send_message(
+            "Already registered!",
+            ephemeral=True
+        )
         return
 
-    data[user_id] = {
-        'username': interaction.user.name,
-        'discriminator': interaction.user.discriminator,
-        'role': None,
-        'caged': False,
-        'dominance': 0,
-        'submission': 0,
-        'nasty': 0,
-        'humiliation': 0,
-        'times_used': 0,
-        'creampies_cleaned': 0,
-        'partner': None,
-        'bull': None,
-        'owners': [],
-        'owned': []
-    }
-
-    save_data(data)
+    create_user(interaction.user)
 
     await interaction.response.send_message(
-        "Registered! Use `/start` next.",
+        "Registered successfully! Use `/start` next.",
         ephemeral=True
     )
 
+# -------------------- START --------------------
 
 @bot.tree.command(name="start", description="Choose your role")
 async def start(interaction: discord.Interaction):
-    data = load_data()
-    user_id = str(interaction.user.id)
 
-    if user_id not in data:
+    if not get_user(interaction.user.id):
         await interaction.response.send_message(
             "Register first using `/register`.",
             ephemeral=True
@@ -104,36 +141,56 @@ async def start(interaction: discord.Interaction):
     )
 
     view = RoleView(interaction.user.id)
-    await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+
+    await interaction.response.send_message(
+        embed=embed,
+        view=view,
+        ephemeral=True
+    )
 
     view.message = await interaction.original_response()
 
+# -------------------- MARRY --------------------
 
 @bot.tree.command(name="marry", description="Propose to someone")
 async def marry(interaction: discord.Interaction, member: discord.Member):
-    data = load_data()
 
-    proposer = str(interaction.user.id)
-    target = str(member.id)
+    proposer = get_user(interaction.user.id)
+    target = get_user(member.id)
 
-    if proposer not in data:
-        await interaction.response.send_message("Register first.", ephemeral=True)
+    if not proposer:
+        await interaction.response.send_message(
+            "Register first.",
+            ephemeral=True
+        )
         return
 
-    if data[proposer].get("partner"):
-        await interaction.response.send_message("You're already married.", ephemeral=True)
+    if proposer.get("partner"):
+        await interaction.response.send_message(
+            "You are already married.",
+            ephemeral=True
+        )
         return
 
-    if target not in data:
-        await interaction.response.send_message("They are not registered.", ephemeral=True)
+    if not target:
+        await interaction.response.send_message(
+            "That user is not registered.",
+            ephemeral=True
+        )
         return
 
-    if data[target].get("partner"):
-        await interaction.response.send_message("They are already married.", ephemeral=True)
+    if target.get("partner"):
+        await interaction.response.send_message(
+            "They are already married.",
+            ephemeral=True
+        )
         return
 
     if member.bot or member.id == interaction.user.id:
-        await interaction.response.send_message("Invalid target.", ephemeral=True)
+        await interaction.response.send_message(
+            "Invalid target.",
+            ephemeral=True
+        )
         return
 
     embed = discord.Embed(
@@ -143,24 +200,65 @@ async def marry(interaction: discord.Interaction, member: discord.Member):
     )
 
     view = ProposeView(interaction.user.id, member.id)
-    await interaction.response.send_message(embed=embed, view=view)
+
+    await interaction.response.send_message(
+        embed=embed,
+        view=view
+    )
 
     view.message = await interaction.original_response()
 
+@bot.tree.command(name="marriage", description="See who is married to whom")
+async def marriage(interaction: discord.Interaction, member: discord.Member = None):
+
+    target_user = member or interaction.user
+
+    user = get_user(target_user.id)
+
+    if not user:
+        await interaction.response.send_message(
+            "That user is not registered.",
+            ephemeral=True
+        )
+        return
+
+    partner_id = user.get("partner")
+
+    if not partner_id:
+        await interaction.response.send_message(
+            f"{target_user.mention} is not married."
+        )
+        return
+
+    embed = discord.Embed(
+        title="💍 Marriage Status",
+        description=f"{target_user.mention} ❤️ <@{partner_id}>",
+        color=discord.Color.pink()
+    )
+
+    await interaction.response.send_message(embed=embed)
+
+# -------------------- DIVORCE --------------------
 
 @bot.tree.command(name="divorce", description="Divorce your partner")
 async def divorce(interaction: discord.Interaction):
-    data = load_data()
-    user_id = str(interaction.user.id)
 
-    if user_id not in data:
-        await interaction.response.send_message("Register first.", ephemeral=True)
+    user = get_user(interaction.user.id)
+
+    if not user:
+        await interaction.response.send_message(
+            "Register first.",
+            ephemeral=True
+        )
         return
 
-    partner_id = data[user_id].get("partner")
+    partner_id = user.get("partner")
 
     if not partner_id:
-        await interaction.response.send_message("You are not married.", ephemeral=True)
+        await interaction.response.send_message(
+            "You are not married.",
+            ephemeral=True
+        )
         return
 
     embed = discord.Embed(
@@ -170,239 +268,211 @@ async def divorce(interaction: discord.Interaction):
     )
 
     view = DivorceView(interaction.user.id)
-    await interaction.response.send_message(embed=embed, view=view)
+
+    await interaction.response.send_message(
+        embed=embed,
+        view=view
+    )
 
     view.message = await interaction.original_response()
 
-@bot.tree.command(name="marriage", description="See who is married to whom")
-async def marriage(interaction: discord.Interaction, member: discord.Member = None):
-    data = load_data()
+# -------------------- OWN --------------------
 
-    # Default to yourself
-    target_user = member or interaction.user
-    target_id = str(target_user.id)
+@bot.tree.command(name="own", description="Own someone")
+async def own(interaction: discord.Interaction, member: discord.Member):
 
-    # 🔒 Check registration
-    if target_id not in data:
+    proposer = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not proposer:
+        await interaction.response.send_message(
+            "Register first.",
+            ephemeral=True
+        )
+        return
+
+    if not target:
         await interaction.response.send_message(
             "That user is not registered.",
             ephemeral=True
         )
         return
 
-    partner_id = data[target_id].get("partner")
-
-    # ❌ Not married
-    if not partner_id:
+    if str(member.id) in proposer.get("owned", []):
         await interaction.response.send_message(
-            f"{target_user.mention} is not married.",
+            "You already own this person.",
+            ephemeral=True
         )
         return
 
-    # ✅ Show marriage
-    embed = discord.Embed(
-        title="💍 Marriage Status",
-        description=f"{target_user.mention} ❤️ <@{partner_id}>",
-        color=discord.Color.pink()
-    )
-
-    await interaction.response.send_message(embed=embed)
-
-@bot.tree.command(name="own", description="own someone")
-async def own(interaction: discord.Interaction, member: discord.Member):
-    data = load_data()
-
-    proposer = str(interaction.user.id)
-    target = str(member.id)
-
-    if proposer not in data:
-        await interaction.response.send_message("Register first.", ephemeral=True)
-        return
-
-    # You are owned by them
-    if target in data[proposer].get("owners", []):
-        await interaction.response.send_message("You are owned by this person.", ephemeral=True)
-        return
-
-    # You already own them
-    if target in data[proposer].get("owned", []):
-        await interaction.response.send_message("You already own this person.", ephemeral=True)
-        return
-    
-    if target not in data:
-        await interaction.response.send_message("They are not registered.", ephemeral=True)
+    if str(member.id) in proposer.get("owners", []):
+        await interaction.response.send_message(
+            "You are owned by this person.",
+            ephemeral=True
+        )
         return
 
     if member.bot or member.id == interaction.user.id:
-        await interaction.response.send_message("Invalid target.", ephemeral=True)
+        await interaction.response.send_message(
+            "Invalid target.",
+            ephemeral=True
+        )
         return
 
     embed = discord.Embed(
-        title="💍 Ownership Proposal",
-        description=f"{member.mention}, do you accept {interaction.user.mention}'s proposal?",
-        color=discord.Color.pink()
+        title="👑 Ownership Proposal",
+        description=f"{member.mention}, do you accept ownership from {interaction.user.mention}?",
+        color=discord.Color.purple()
     )
 
     view = OwnView(interaction.user.id, member.id)
-    await interaction.response.send_message(embed=embed, view=view)
+
+    await interaction.response.send_message(
+        embed=embed,
+        view=view
+    )
 
     view.message = await interaction.original_response()
 
 
 @bot.tree.command(name="disown", description="Remove someone you own")
 async def disown(interaction: discord.Interaction, member: discord.Member):
-    data = load_data()
 
-    user_id = str(interaction.user.id)
-    target_id = str(member.id)
+    user = get_user(interaction.user.id)
+    target = get_user(member.id)
 
-    
-    if user_id not in data:
-        await interaction.response.send_message("You need to register first.", ephemeral=True)
+    if not user:
+        await interaction.response.send_message(
+            "Register first.",
+            ephemeral=True
+        )
         return
 
-    if target_id not in data:
-        await interaction.response.send_message("That user is not registered.", ephemeral=True)
-        return
-
-    
-    if user_id == target_id:
-        await interaction.response.send_message("You can't disown yourself 💀", ephemeral=True)
-        return
-
-    
-    if target_id not in data[user_id].get("owned", []):
-        await interaction.response.send_message("You don't own this person.", ephemeral=True)
-        return
-
-
-    data[user_id]["owned"].remove(target_id)
-
-    if user_id in data[target_id].get("owners", []):
-        data[target_id]["owners"].remove(user_id)
-
-    save_data(data)
-
-    await interaction.response.send_message(
-        f"💔 You have disowned {member.mention}.",
-    )
-
-@bot.tree.command(name="leaveowner", description="leave one of your owners")
-async def leaveowner(interaction: discord.Interaction, member: discord.Member):
-    data = load_data()
-
-    user_id = str(interaction.user.id)
-    target_id = str(member.id)
-
-    
-    if user_id not in data:
-        await interaction.response.send_message("You need to register first.", ephemeral=True)
-        return
-
-    if target_id not in data:
-        await interaction.response.send_message("That user is not registered.", ephemeral=True)
-        return
-
-    
-    if user_id == target_id:
-        await interaction.response.send_message("You can't leave yourself 💀", ephemeral=True)
-        return
-
-    
-    if target_id not in data[user_id].get("owners", []):
-        await interaction.response.send_message("This person doesn't own you.", ephemeral=True)
-        return
-
-
-    data[user_id]["owners"].remove(target_id)
-
-    if user_id in data[target_id].get("owned", []):
-        data[target_id]["owned"].remove(user_id)
-
-    save_data(data)
-
-    await interaction.response.send_message(
-        f"💔 You have left {member.mention}.",
-    )
-
-
-@bot.tree.command(name="pets", description="See all the pets of this member")
-async def pets(interaction: discord.Interaction, member: discord.Member = None):
-    data = load_data()
-
-    # Default to yourself
-    target_user = member or interaction.user
-    target_id = str(target_user.id)
-
-    # 🔒 Check registration
-    if target_id not in data:
+    if not target:
         await interaction.response.send_message(
             "That user is not registered.",
             ephemeral=True
         )
         return
 
-    owned_list = data[target_id].get("owned", [])
-
-    # ❌ No owned users
-    if not owned_list:
+    if str(member.id) not in user.get("owned", []):
         await interaction.response.send_message(
-            f"{target_user.mention} doesn't own anyone.",
+            "You do not own this person.",
+            ephemeral=True
         )
         return
 
-    # ✅ Format mentions
-    mentions = [f"<@{uid}>" for uid in owned_list]
+    remove_from_list(interaction.user.id, "owned", member.id)
+    remove_from_list(member.id, "owners", interaction.user.id)
+
+    await interaction.response.send_message(
+        f"💔 You have disowned {member.mention}."
+    )
+
+@bot.tree.command(name="leaveowner", description="Leave one of your owners")
+async def leaveowner(interaction: discord.Interaction, member: discord.Member):
+
+    user = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not user:
+        await interaction.response.send_message(
+            "Register first.",
+            ephemeral=True
+        )
+        return
+
+    if not target:
+        await interaction.response.send_message(
+            "That user is not registered.",
+            ephemeral=True
+        )
+        return
+
+    if str(member.id) not in user.get("owners", []):
+        await interaction.response.send_message(
+            "This user does not own you.",
+            ephemeral=True
+        )
+        return
+
+    remove_from_list(interaction.user.id, "owners", member.id)
+    remove_from_list(member.id, "owned", interaction.user.id)
+
+    await interaction.response.send_message(
+        f"💔 You have left {member.mention}."
+    )
+
+
+# -------------------- PETS --------------------
+
+@bot.tree.command(name="pets", description="See owned users")
+async def pets(interaction: discord.Interaction, member: discord.Member = None):
+
+    target_user = member or interaction.user
+
+    user = get_user(target_user.id)
+
+    if not user:
+        await interaction.response.send_message(
+            "That user is not registered.",
+            ephemeral=True
+        )
+        return
+
+    owned = user.get("owned", [])
+
+    if not owned:
+        await interaction.response.send_message(
+            f"{target_user.mention} owns nobody."
+        )
+        return
+
+    mentions = [f"<@{uid}>" for uid in owned]
 
     embed = discord.Embed(
-        title="Owned Users",
+        title="🐾 Owned Users",
         description="\n".join(mentions),
         color=discord.Color.purple()
     )
 
-    embed.set_footer(text=f"{target_user.name} owns {len(owned_list)} user(s)")
-
     await interaction.response.send_message(embed=embed)
 
-@bot.tree.command(name="owners", description="See all the owners of this member")
+# -------------------- OWNERS --------------------
+
+@bot.tree.command(name="owners", description="See owners")
 async def owners(interaction: discord.Interaction, member: discord.Member = None):
-    data = load_data()
 
-    # Default to yourself
     target_user = member or interaction.user
-    target_id = str(target_user.id)
 
-    # 🔒 Check registration
-    if target_id not in data:
+    user = get_user(target_user.id)
+
+    if not user:
         await interaction.response.send_message(
             "That user is not registered.",
             ephemeral=True
         )
         return
 
-    owners_list = data[target_id].get("owners", [])
+    owners_list = user.get("owners", [])
 
-    # ❌ No owned users
     if not owners_list:
         await interaction.response.send_message(
-            f"{target_user.mention} isnt owned by anyone.",
+            f"{target_user.mention} has no owners."
         )
         return
 
-    # ✅ Format mentions
     mentions = [f"<@{uid}>" for uid in owners_list]
 
     embed = discord.Embed(
-        title="Owners",
+        title="👑 Owners",
         description="\n".join(mentions),
-        color=discord.Color.purple()
+        color=discord.Color.gold()
     )
-
-    embed.set_footer(text=f"{target_user.name} is owned by {len(owners_list)} user(s)")
 
     await interaction.response.send_message(embed=embed)
 
-
+# -------------------- LEADERBOARD --------------------
 
 @bot.tree.command(name="leaderboard", description="View leaderboards")
 @app_commands.choices(category=[
@@ -415,14 +485,19 @@ async def owners(interaction: discord.Interaction, member: discord.Member = None
     app_commands.Choice(name="Pets Owned", value="pets_owned"),
     app_commands.Choice(name="Number of Owners", value="owners_count"),
 ])
-async def leaderboard(interaction: discord.Interaction, category: app_commands.Choice[str]):
-    data = load_data()
+async def leaderboard(
+    interaction: discord.Interaction,
+    category: app_commands.Choice[str]
+):
+
+    all_users = list(users_collection.find())
 
     leaderboard_data = []
 
-    for user_id, user_data in data.items():
+    for user_data in all_users:
 
-        # 🔥 Handle dynamic categories
+        user_id = user_data["_id"]
+
         if category.value == "pets_owned":
             value = len(user_data.get("owned", []))
 
@@ -434,16 +509,10 @@ async def leaderboard(interaction: discord.Interaction, category: app_commands.C
 
         leaderboard_data.append((user_id, value))
 
-    # ✅ Sort highest first
     leaderboard_data.sort(key=lambda x: x[1], reverse=True)
 
     top_users = leaderboard_data[:10]
 
-    if not top_users:
-        await interaction.response.send_message("No data available.")
-        return
-
-    # ✅ Format leaderboard
     lines = [
         f"**#{i}** <@{uid}> — {val}"
         for i, (uid, val) in enumerate(top_users, start=1)
@@ -457,11 +526,12 @@ async def leaderboard(interaction: discord.Interaction, category: app_commands.C
 
     await interaction.response.send_message(embed=embed)
 
-
-# -------------------- UI --------------------
+# -------------------- ROLE SELECT --------------------
 
 class RoleSelect(discord.ui.Select):
+
     def __init__(self, user_id):
+
         self.user_id = user_id
 
         options = [
@@ -470,130 +540,162 @@ class RoleSelect(discord.ui.Select):
             discord.SelectOption(label="SnowBunny"),
         ]
 
-        super().__init__(placeholder="Choose role...", options=options)
+        super().__init__(
+            placeholder="Choose role...",
+            options=options
+        )
 
     async def callback(self, interaction: discord.Interaction):
+
         if interaction.user.id != self.user_id:
-            await interaction.response.send_message("Not your menu.", ephemeral=True)
+            await interaction.response.send_message(
+                "Not your menu.",
+                ephemeral=True
+            )
             return
 
-        data = load_data()
-        uid = str(interaction.user.id)
-
-        data[uid]["role"] = self.values[0]
-        save_data(data)
+        set_field(
+            interaction.user.id,
+            "role",
+            self.values[0]
+        )
 
         await interaction.response.send_message(
             f"Saved: {self.values[0]}",
             ephemeral=True
         )
 
+# -------------------- ROLE VIEW --------------------
 
 class RoleView(discord.ui.View):
+
     def __init__(self, user_id):
         super().__init__(timeout=60)
+
         self.add_item(RoleSelect(user_id))
 
     async def on_timeout(self):
+
         for item in self.children:
             item.disabled = True
 
         if hasattr(self, "message"):
             await self.message.edit(
-                content="⏰ This request has expired.",
+                content="⏰ This request expired.",
                 view=self
             )
 
-# -------------------- MARRY VIEW --------------------
+# -------------------- PROPOSE VIEW --------------------
 
 class ProposeView(discord.ui.View):
+
     def __init__(self, proposer_id, target_id):
+
         super().__init__(timeout=60)
+
         self.proposer_id = proposer_id
         self.target_id = target_id
+
         self.responded = False
 
     async def interaction_check(self, interaction):
+
         if interaction.user.id != self.target_id:
-            await interaction.response.send_message("Not your proposal.", ephemeral=True)
+
+            await interaction.response.send_message(
+                "Not your proposal.",
+                ephemeral=True
+            )
+
             return False
+
         return True
 
     @discord.ui.button(label="Yes 💖", style=discord.ButtonStyle.success)
     async def accept(self, interaction, button):
+
         if self.responded:
             return
 
-        data = load_data()
+        set_field(
+            self.proposer_id,
+            "partner",
+            str(self.target_id)
+        )
 
-        data[str(self.proposer_id)]["partner"] = self.target_id
-        data[str(self.target_id)]["partner"] = self.proposer_id
-        save_data(data)
+        set_field(
+            self.target_id,
+            "partner",
+            str(self.proposer_id)
+        )
 
         self.responded = True
+
         for item in self.children:
             item.disabled = True
 
         await interaction.response.edit_message(
-            content=f"💖 <@{self.target_id}> said YES to <@{self.proposer_id}>!",
+            content=f"💖 <@{self.target_id}> accepted <@{self.proposer_id}>!",
             embed=None,
             view=self
         )
 
     @discord.ui.button(label="No 💔", style=discord.ButtonStyle.danger)
     async def decline(self, interaction, button):
+
         if self.responded:
             return
 
         self.responded = True
+
         for item in self.children:
             item.disabled = True
 
         await interaction.response.edit_message(
-            content=f"💔 <@{self.target_id}> rejected <@{self.proposer_id}>...",
+            content=f"💔 <@{self.target_id}> rejected <@{self.proposer_id}>.",
             embed=None,
             view=self
         )
 
-    async def on_timeout(self):
-        for item in self.children:
-            item.disabled = True
-
-        if hasattr(self, "message"):
-            await self.message.edit(
-                content="⏰ This request has expired.",
-                view=self
-            )
-
 # -------------------- DIVORCE VIEW --------------------
 
 class DivorceView(discord.ui.View):
+
     def __init__(self, divorcer_id):
+
         super().__init__(timeout=60)
-        data = load_data()
+
+        user = get_user(divorcer_id)
 
         self.divorcer_id = divorcer_id
-        self.partner_id = data.get(str(divorcer_id), {}).get("partner")
+        self.partner_id = user.get("partner")
+
         self.responded = False
 
     async def interaction_check(self, interaction):
+
         if interaction.user.id != self.divorcer_id:
-            await interaction.response.send_message("Not your prompt.", ephemeral=True)
+
+            await interaction.response.send_message(
+                "Not your prompt.",
+                ephemeral=True
+            )
+
             return False
+
         return True
 
     @discord.ui.button(label="Yes 💔", style=discord.ButtonStyle.success)
     async def accept(self, interaction, button):
+
         if self.responded:
             return
 
-        data = load_data()
-
-        data[str(self.divorcer_id)]["partner"] = None
-        data[str(self.partner_id)]["partner"] = None
-        save_data(data)
+        set_field(self.divorcer_id, "partner", None)
+        set_field(self.partner_id, "partner", None)
 
         self.responded = True
+
         for item in self.children:
             item.disabled = True
 
@@ -603,58 +705,52 @@ class DivorceView(discord.ui.View):
             view=self
         )
 
-    @discord.ui.button(label="No", style=discord.ButtonStyle.secondary)
-    async def decline(self, interaction, button):
-        if self.responded:
-            return
-
-        self.responded = True
-        for item in self.children:
-            item.disabled = True
-
-        await interaction.response.edit_message(
-            content=f"<@{self.divorcer_id}> stayed with <@{self.partner_id}> ❤️",
-            embed=None,
-            view=self
-        )
-
-    async def on_timeout(self):
-        for item in self.children:
-            item.disabled = True
-
-        if hasattr(self, "message"):
-            await self.message.edit(
-                content="⏰ This request has expired.",
-                view=self
-            )
-
 # -------------------- OWN VIEW --------------------
 
 class OwnView(discord.ui.View):
+
     def __init__(self, proposer_id, target_id):
+
         super().__init__(timeout=60)
+
         self.proposer_id = proposer_id
         self.target_id = target_id
+
         self.responded = False
 
     async def interaction_check(self, interaction):
+
         if interaction.user.id != self.target_id:
-            await interaction.response.send_message("Not your proposal.", ephemeral=True)
+
+            await interaction.response.send_message(
+                "Not your proposal.",
+                ephemeral=True
+            )
+
             return False
+
         return True
 
     @discord.ui.button(label="Yes 💖", style=discord.ButtonStyle.success)
     async def accept(self, interaction, button):
+
         if self.responded:
             return
 
-        data = load_data()
+        add_to_list(
+            self.proposer_id,
+            "owned",
+            self.target_id
+        )
 
-        data[str(self.proposer_id)]["owned"].append(str(self.target_id))
-        data[str(self.target_id)]["owners"].append(str(self.proposer_id))
-        save_data(data)
+        add_to_list(
+            self.target_id,
+            "owners",
+            self.proposer_id
+        )
 
         self.responded = True
+
         for item in self.children:
             item.disabled = True
 
@@ -666,29 +762,763 @@ class OwnView(discord.ui.View):
 
     @discord.ui.button(label="No 💔", style=discord.ButtonStyle.danger)
     async def decline(self, interaction, button):
+
         if self.responded:
             return
 
         self.responded = True
+
         for item in self.children:
             item.disabled = True
 
         await interaction.response.edit_message(
-            content=f"💔 <@{self.target_id}> rejected <@{self.proposer_id}>...",
+            content=f"💔 <@{self.target_id}> rejected <@{self.proposer_id}>.",
             embed=None,
             view=self
         )
 
-    async def on_timeout(self):
-        for item in self.children:
-            item.disabled = True
+# -------------------- ROLEPLAY COMMANDS --------------------
 
-        if hasattr(self, "message"):
-            await self.message.edit(
-                content="⏰ This request has expired.",
-                view=self
-            )
+
+def get_random_gif(command_name: str):
+
+    rp_command = rp_collection.find_one({
+        "_id": command_name
+    })
+
+    if not rp_command:
+        return None
+
+    gifs = rp_command.get("gifs", [])
+
+    if not gifs:
+        return None
+
+    return random.choice(gifs)
+
+def add_gif(command_name: str, gif_url: str):
+
+    rp_collection.update_one(
+        {"_id": command_name},
+        {"$addToSet": {"gifs": gif_url}},
+        upsert=True
+    )
+
+def remove_gif(command_name: str, gif_url: str):
+
+    rp_collection.update_one(
+        {"_id": command_name},
+        {"$pull": {"gifs": gif_url}}
+    )
+
+@bot.tree.command(name="addgif", description="Add gif to RP command")
+async def addgif(
+    interaction: discord.Interaction,
+    command: str,
+    gif_url: str
+):
+
+    add_gif(command, gif_url)
+
+    await interaction.response.send_message(
+        f"Added GIF to `{command}`"
+    )
+
+
+
+@bot.tree.command(name="cuckkiss", description="Kiss your cuck")
+async def cuckkiss(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("cuckkiss")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance")
+    increment_stat(member.id, "submission")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> kisses her cucky <@{member.id}>",
+        description=f"{interaction.user.mention} kisses her cucky {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+1 Dominance | +1 Submission")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="anal", description="get fucked anally by your bull")
+async def anal(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("anal")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance", 2)
+    increment_stat(member.id, "submission", 2)
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> fucks <@{member.id}>'s ass",
+        description=f"{interaction.user.mention} fucks {member.mention}'s ass!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+2 Dominance | +2 Submission")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="analcreampie", description="Get a creampie during anal")
+async def analcreampie(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("analcreampie")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance", 2)
+    increment_stat(member.id, "submission", 2)
+    increment_stat(member.id, "times_used")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> gets a creampie from <@{member.id}>",
+        description=f"{interaction.user.mention} gets a creampie from {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+2 Dominance | +2 Submission , +1 Times Used")
+
+    await interaction.response.send_message(embed=embed)
+
+
+
+@bot.tree.command(name="bunnytrain", description="train yourself for bbc")
+async def bunnytrain(interaction: discord.Interaction):
+
+    
+    actor = get_user(interaction.user.id)
+
+    
+
+    gif_url = get_random_gif("bunnytrain")
+
+    # increase stats
+    increment_stat(interaction.user.id, "submission", 2)
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> Trains Herself for BBC",
+        description=f"{interaction.user.mention} trains herself for BBC!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+2 Submission")
+
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="cockslap", description="cockslap your slut")
+async def cockslap(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("cockslap")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance", 2)
+    increment_stat(member.id, "submission")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> slaps his cock at <@{member.id}>",
+        description=f"{interaction.user.mention} slaps his cock at {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+2 Dominance | +1 Submission")
+
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="creampie", description="creampie the slut!")
+async def creampie(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("creampie")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance")
+    increment_stat(member.id, "submission")
+    increment_stat(member.id, "times_used")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> creampie's her cucky <@{member.id}>",
+        description=f"{interaction.user.mention} creampie's her cucky {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+1 Dominance | +1 Submission , +1 Times Used")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="deepthroat", description="deepthroat your bull")
+async def deepthroat(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("deepthroat")
+
+    # increase stats
+    increment_stat(interaction.user.id, "submission", 2)
+    increment_stat(member.id, "dominance", 1)
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> deepthroats her bull <@{member.id}>",
+        description=f"{interaction.user.mention} deepthroats her bull {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+2 Submission | +1 Dominance")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="facefuck", description="facefuck your slut")
+async def facefuck(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("facefuck")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance")
+    increment_stat(member.id, "submission")
+    increment_stat(member.id, "times_used")
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> facefucks  <@{member.id}>",
+        description=f"{interaction.user.mention} facefucks {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+1 Dominance | +1 Submission , +1 Times Used")
+
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="facial", description="give your slut a facial")
+async def facial(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("facial")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance")
+    increment_stat(member.id, "submission")
+    increment_stat(member.id, "times_used")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> gives her a facial <@{member.id}>",
+        description=f"{interaction.user.mention} gives her a facial {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+1 Dominance | +1 Submission , +1 Times Used")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="fuck", description="fuck your slut")
+async def fuck(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("fuck")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance")
+    increment_stat(member.id, "submission")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> fucks <@{member.id}>",
+        description=f"{interaction.user.mention} fucks {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+1 Dominance | +1 Submission")
+
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="kisscock", description="Kiss your bulls cock")
+async def kisscock(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("kisscock")
+
+    # increase stats
+    increment_stat(member.id, "submission", 3)
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> kisses the cock of <@{member.id}>",
+        description=f"{interaction.user.mention} kisses the cock of {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="| +3 Submission")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="rim", description="rim your bull")
+async def rim(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("rim")
+
+    # increase stats
+    increment_stat(interaction.user.id, "nasty", 3)
+    increment_stat(member.id, "nasty")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> rims <@{member.id}>",
+        description=f"{interaction.user.mention} rims {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+3 Nasty | +1 Nasty")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="bullshowoff", description="bull shows himself off")
+async def bullshowoff(interaction: discord.Interaction):
+
+
+    actor = get_user(interaction.user.id)
+
+
+    gif_url = get_random_gif("bullshowoff")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance", 2)
+
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> shows off himself off",
+        description=f"{interaction.user.mention} shows off himself off",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+2 Dominance |")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="spank", description="Spank someone")
+async def spank(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("spank")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance")
+    increment_stat(member.id, "submission")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> spanks <@{member.id}>",
+        description=f"{interaction.user.mention} spanks {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+1 Dominance | +1 Submission")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="spit", description="Spit on someone")
+async def spit(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("spit")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance")
+    increment_stat(member.id, "humiliation")
+    increment_stat(interaction.user.id, "nasty")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> spits on <@{member.id}>",
+        description=f"{interaction.user.mention} spits on {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+1 Dominance | +1 Humiliation , +1 Nasty")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="swallow", description="Swallow your bull's cum")
+async def swallow(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("swallow")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance")
+    increment_stat(member.id, "submission")
+    increment_stat(member.id, "times_used")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> swallows <@{member.id}>'s cum",
+        description=f"{interaction.user.mention} swallows {member.mention}'s cum!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+1 Dominance | +1 Times Used, +1 Submission")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="watersports", description="perform watersports on your slut")
+async def watersports(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("watersports")
+
+    # increase stats
+    increment_stat(interaction.user.id, "dominance")
+    increment_stat(interaction.user.id, "nasty")
+    increment_stat(member.id, "nasty", 2)
+    increment_stat(member.id, "humiliation")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> performs watersports on <@{member.id}>",
+        description=f"{interaction.user.mention} performs watersports on {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+1 Dominance, +1 Nasty | +2 Nasty, +1 Humiliation")
+
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="cleanup", description="perform cleanup on a user")
+async def cleanup(interaction: discord.Interaction, member: discord.Member):
+
+    if member.bot:
+        await interaction.response.send_message(
+            "You can't use this on bots.",
+            ephemeral=True
+        )
+        return
+
+    actor = get_user(interaction.user.id)
+    target = get_user(member.id)
+
+    if not actor or not target:
+        await interaction.response.send_message(
+            "Both users must be registered.",
+            ephemeral=True
+        )
+        return
+
+    gif_url = get_random_gif("cleanup")
+
+    # increase stats
+    increment_stat(interaction.user.id, "humiliation", 3)
+    increment_stat(interaction.user.id, "creampies_cleaned")
+
+    embed = discord.Embed(
+        title=f"<@{interaction.user.id}> cleans up after <@{member.id}>",
+        description=f"{interaction.user.mention} cleans up after {member.mention}!",
+        color=discord.Color.red()
+    )
+
+    if gif_url:
+        embed.set_image(url=gif_url)
+
+    embed.set_footer(text="+3 Humiliation +1 Creampies Cleaned")
+
+    await interaction.response.send_message(embed=embed)
+
 
 # -------------------- RUN --------------------
 
-bot.run(DISCORD_TOKEN, log_handler=handler, log_level=logging.DEBUG)
+bot.run(
+    DISCORD_TOKEN,
+    log_handler=handler,
+    log_level=logging.DEBUG
+)
